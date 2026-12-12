@@ -31,8 +31,12 @@ self-hosted Apple Silicon Mac or KVM-enabled Linux host. GitHub-hosted runners
 do not expose the nested virtualization required to start a microVM.
 
 Use `make integration_smoke` for a faster command, timeout, and file-transfer
-subset during local iteration. The complete standard suite must pass before a
-release.
+subset during local iteration. Run the full suite before a release.
+Seven assertions in `langchain-tests` 1.1.9 and 1.2.0 expect create-only
+writes or relative glob results that include directories. These cases run
+as strict expected failures alongside tests for the Deep Agents contract.
+An unexpected pass fails the suite so the markers can be revisited when
+upstream changes. All other tests must pass.
 
 Every feature or bug fix should include deterministic tests. Preserve the
 public `MicrosandboxSandbox` interface unless a breaking release is explicitly
