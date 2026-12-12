@@ -57,6 +57,8 @@ class MicrosandboxSandbox(BaseSandbox):
         sandbox: Sandbox,
         sandbox_id: str,
         timeout: int,
+        enable_capture_offload: bool = BaseSandbox.enable_capture_offload,
+        grep_exclude_dirs: tuple[str, ...] = BaseSandbox.grep_exclude_dirs,
     ) -> None:
         """Initialize an adapter after asynchronous construction.
 
@@ -68,10 +70,16 @@ class MicrosandboxSandbox(BaseSandbox):
             sandbox: Existing Microsandbox instance to wrap.
             sandbox_id: Name resolved from the Microsandbox instance.
             timeout: Default command timeout in seconds.
+            enable_capture_offload: Allow Deep Agents to capture large command
+                output in the sandbox and return a preview.
+            grep_exclude_dirs: Directory names to skip during recursive searches.
+                Pass an empty tuple to search all directories.
         """
         self._sandbox = sandbox
         self._id = sandbox_id
         self._default_timeout = timeout
+        self.enable_capture_offload = enable_capture_offload
+        self.grep_exclude_dirs = grep_exclude_dirs
 
     @classmethod
     async def create(
@@ -79,6 +87,8 @@ class MicrosandboxSandbox(BaseSandbox):
         sandbox: Sandbox,
         *,
         timeout: int = 30 * 60,  # noqa: ASYNC109  # provider execution default
+        enable_capture_offload: bool = BaseSandbox.enable_capture_offload,
+        grep_exclude_dirs: tuple[str, ...] = BaseSandbox.grep_exclude_dirs,
     ) -> MicrosandboxSandbox:
         """Create an adapter around an existing Microsandbox instance.
 
@@ -86,6 +96,12 @@ class MicrosandboxSandbox(BaseSandbox):
             sandbox: Existing Microsandbox instance to wrap.
             timeout: Default command timeout in seconds used when execution is
                 called without an explicit `timeout`.
+            enable_capture_offload: Allow Deep Agents to capture large command
+                output in the sandbox and return a preview. Disabled by default
+                because the capture wrapper requires a compatible shell and
+                core utilities in the guest image.
+            grep_exclude_dirs: Directory names to skip during recursive searches.
+                Replaces the default `(".git",)`. Pass `()` to skip none.
 
         Returns:
             An initialized adapter with the sandbox name cached as its `id`.
@@ -108,6 +124,8 @@ class MicrosandboxSandbox(BaseSandbox):
             sandbox=sandbox,
             sandbox_id=sandbox_id,
             timeout=timeout,
+            enable_capture_offload=enable_capture_offload,
+            grep_exclude_dirs=grep_exclude_dirs,
         )
 
     @property

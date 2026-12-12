@@ -168,6 +168,58 @@ async def test_create_rejects_negative_default_timeout() -> None:
         await _backend(sandbox, timeout=-1)
 
 
+async def test_capture_offload_is_opt_in_per_instance() -> None:
+    sandbox = _Sandbox()
+    enabled = await MicrosandboxSandbox.create(
+        cast("Sandbox", sandbox), enable_capture_offload=True
+    )
+    default = await _backend(sandbox)
+    command = "echo ok"
+    capture_path = "/workspace/output.txt"
+
+    result = await default.aexecute_with_offload(
+        command, capture_path, max_inline_bytes=100
+    )
+    assert not result.offloaded
+    assert sandbox.shell_calls[-1][0] == command
+
+    await enabled.aexecute_with_offload(command, capture_path, max_inline_bytes=100)
+    wrapped = sandbox.shell_calls[-1][0]
+    assert command in wrapped
+    assert capture_path in wrapped
+
+
+async def test_grep_exclusions_replace_defaults_per_instance() -> None:
+    sandbox = _Sandbox()
+    custom = await MicrosandboxSandbox.create(
+        cast("Sandbox", sandbox), grep_exclude_dirs=("node_modules", ".venv")
+    )
+    default = await _backend(sandbox)
+
+    await custom.agrep("needle", path="/workspace")
+    command = sandbox.shell_calls[-1][0]
+    assert "node_modules" in command
+    assert ".venv" in command
+    assert ".git" not in command
+
+    default.grep("needle", path="/workspace")
+    command = sandbox.shell_calls[-1][0]
+    assert ".git" in command
+    assert "node_modules" not in command
+
+
+async def test_empty_grep_exclusions_search_all_directories() -> None:
+    sandbox = _Sandbox()
+    backend = await MicrosandboxSandbox.create(
+        cast("Sandbox", sandbox), grep_exclude_dirs=()
+    )
+
+    await backend.agrep("needle", path="/workspace")
+
+    assert backend.grep_exclude_dirs == ()
+    assert ".git" not in sandbox.shell_calls[-1][0]
+
+
 async def test_aexecute_maps_output_and_uses_current_loop() -> None:
     sandbox = _Sandbox(
         output=_Output(
