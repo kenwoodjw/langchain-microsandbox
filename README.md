@@ -27,6 +27,21 @@ not use the legacy `PythonSandbox` server/JSON-RPC API.
 uv add langchain-microsandbox
 ```
 
+## Upgrading from 0.0.2
+
+Version 0.1.0 follows Deep Agents `BaseSandbox` for writes and glob searches.
+
+- **Writes now replace existing files.** If your application relies on
+  create-only writes, use unique paths or enforce exclusive creation before
+  upgrading.
+- `glob()` and `aglob()` return absolute file paths. Pass them directly to
+  `download_files()` or `adownload_files()`. Use `ls()` to list directories.
+- Batch uploads and downloads return one result per input in order. Check
+  each result's `error` field, including for provider-specific failures.
+- A timeout of `0` disables the command timeout. Omitting it or passing
+  `None` to `execute()` or `aexecute()` uses the configured default (1,800
+  seconds unless changed).
+
 ## Usage
 
 Microsandbox's Python SDK is asynchronous, so construct the backend with

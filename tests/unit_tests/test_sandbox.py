@@ -1,21 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-import shlex
 import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 import pytest
 from deepagents.backends.protocol import ExecuteResponse
-from microsandbox import ExecTimeoutError, FilesystemError, FsEntryKind
+from microsandbox import ExecTimeoutError, FilesystemError
 
 from langchain_microsandbox import MicrosandboxSandbox
 
 if TYPE_CHECKING:
-    import builtins
-    from collections.abc import Callable
-
     from microsandbox import Sandbox
 
 DEFAULT_TIMEOUT = 30 * 60
@@ -31,21 +27,13 @@ class _Output:
     exit_code: int = 0
 
 
-@dataclass
-class _Entry:
-    path: str
-    kind: FsEntryKind
-
-
 class _Filesystem:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
-        self.entries: dict[str, list[_Entry]] = {}
-        self.read_errors: dict[str, Exception] = {}
+        self.read_errors: dict[str, BaseException] = {}
         self.write_errors: dict[str, Exception] = {}
         self.mkdir_errors: dict[str, Exception] = {}
         self.mkdir_calls: list[str] = []
-        self.remove_calls: list[str] = []
         self.write_calls: list[tuple[str, bytes]] = []
         self.operation_loops: list[asyncio.AbstractEventLoop] = []
 
@@ -68,16 +56,6 @@ class _Filesystem:
             raise error
         return self.files[path]
 
-    async def exists(self, path: str) -> bool:
-        return path in self.files
-
-    async def list(self, path: str) -> builtins.list[_Entry]:
-        return self.entries.get(path, [])
-
-    async def remove(self, path: str) -> None:
-        self.remove_calls.append(path)
-        del self.files[path]
-
 
 class _Sandbox:
     def __init__(
@@ -89,11 +67,10 @@ class _Sandbox:
         self._name = name
         self.output = output or _Output(stdout_text="ok")
         self.name_calls = 0
-        self.shell_calls: list[tuple[str, float]] = []
+        self.shell_calls: list[tuple[str, float | None]] = []
         self.shell_error: Exception | None = None
         self.shell_loop: asyncio.AbstractEventLoop | None = None
         self.shell_thread: int | None = None
-        self.before_shell: Callable[[str], None] | None = None
         self.fs = _Filesystem()
 
     async def name(self) -> str:
@@ -104,21 +81,13 @@ class _Sandbox:
         self,
         command: str,
         *,
-        timeout: float,  # noqa: ASYNC109  # mirrors provider signature
+        timeout: float | None,  # noqa: ASYNC109  # mirrors provider signature
     ) -> _Output:
         self.shell_loop = asyncio.get_running_loop()
         self.shell_thread = threading.get_ident()
         self.shell_calls.append((command, timeout))
-        if self.before_shell is not None:
-            self.before_shell(command)
         if self.shell_error is not None:
             raise self.shell_error
-        if command.startswith("ln -- "):
-            _, _, source, target = shlex.split(command)
-            if target in self.fs.files:
-                return _Output(stderr_text="File exists", exit_code=1)
-            self.fs.files[target] = self.fs.files[source]
-            return _Output()
         return self.output
 
 
@@ -251,6 +220,30 @@ async def test_aexecute_uses_default_timeout() -> None:
     assert sandbox.shell_calls == [("echo ok", float(DEFAULT_TIMEOUT))]
 
 
+async def test_zero_disables_timeout_and_positive_override_restores_it() -> None:
+    sandbox = _Sandbox()
+    backend = await _backend(sandbox, timeout=0)
+    await backend.aexecute("default")
+    backend.execute("explicit", timeout=EXPLICIT_TIMEOUT)
+    other = await _backend(sandbox)
+    await other.aexecute("disabled", timeout=0)
+    await other.aexecute("restored")
+    assert sandbox.shell_calls == [
+        ("default", None),
+        ("explicit", float(EXPLICIT_TIMEOUT)),
+        ("disabled", None),
+        ("restored", float(DEFAULT_TIMEOUT)),
+    ]
+
+
+async def test_negative_command_timeout_is_rejected() -> None:
+    sandbox = _Sandbox()
+    backend = await _backend(sandbox)
+    with pytest.raises(ValueError, match="timeout must be non-negative"):
+        await backend.aexecute("echo hello", timeout=-1)
+    assert not sandbox.shell_calls
+
+
 async def test_aexecute_maps_timeout() -> None:
     sandbox = _Sandbox()
     sandbox.shell_error = ExecTimeoutError("execution timed out")
@@ -370,88 +363,65 @@ async def test_adownload_files_maps_errors_and_preserves_order() -> None:
     ]
 
 
-async def test_awrite_refuses_to_overwrite_an_existing_file() -> None:
+async def test_sync_and_async_writes_replace_existing_contents() -> None:
     sandbox = _Sandbox()
     sandbox.fs.files["/existing.txt"] = b"original"
     backend = await _backend(sandbox)
 
-    result = await backend.awrite("/existing.txt", "replacement")
+    assert backend.write("/existing.txt", "sync").error is None
+    assert sandbox.fs.files["/existing.txt"] == b"sync"
+    assert (await backend.awrite("/existing.txt", "async")).error is None
+    assert sandbox.fs.files["/existing.txt"] == b"async"
 
-    assert result.error is not None
-    assert "already exists" in result.error
-    assert sandbox.fs.files["/existing.txt"] == b"original"
 
-
-async def test_awrite_does_not_overwrite_a_file_created_during_publish() -> None:
-    sandbox = _Sandbox()
-
-    def create_competing_file(command: str) -> None:
-        if command.startswith("ln -- "):
-            sandbox.fs.files["/race.txt"] = b"competitor"
-
-    sandbox.before_shell = create_competing_file
+async def test_glob_results_can_be_downloaded_directly() -> None:
+    sandbox = _Sandbox(output=_Output(stdout_text='{"path":"sub/x.py","is_dir":false}'))
+    sandbox.fs.files["/workspace/sub/x.py"] = b"hello"
     backend = await _backend(sandbox)
+    for result in [
+        backend.glob("*.py", path="/workspace"),
+        await backend.aglob("*.py", path="/workspace"),
+    ]:
+        assert result.error is None
+        assert result.matches
+        paths = [entry["path"] for entry in result.matches]
+        assert paths == ["/workspace/sub/x.py"]
+        assert backend.download_files(paths)[0].content == b"hello"
 
-    result = await backend.awrite("/race.txt", "replacement")
 
-    assert result.error is not None
-    assert "already exists" in result.error
-    assert sandbox.fs.files["/race.txt"] == b"competitor"
-    assert set(sandbox.fs.files) == {"/race.txt"}
-
-
-async def test_write_refuses_to_overwrite_an_existing_file() -> None:
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (FilesystemError("Filename too long"), "invalid_path"),
+        (FilesystemError("Not a directory"), "invalid_path"),
+        (FilesystemError("transport closed"), "transport closed"),
+        (RuntimeError("endpoint not found"), "endpoint not found"),
+        (RuntimeError(), "RuntimeError"),
+    ],
+)
+async def test_batch_continues_after_file_error(exc: Exception, expected: str) -> None:
     sandbox = _Sandbox()
-    sandbox.fs.files["/existing.txt"] = b"original"
+    sandbox.fs.write_errors["/bad"] = exc
+    sandbox.fs.read_errors["/bad"] = exc
     backend = await _backend(sandbox)
+    files = [("/first", b"a"), ("/bad", b"b"), ("/last", b"c")]
+    paths = [path for path, _ in files]
 
-    result = backend.write("/existing.txt", "replacement")
+    uploads = await backend.aupload_files(files)
+    downloads = await backend.adownload_files(paths)
 
-    assert result.error is not None
-    assert sandbox.fs.files["/existing.txt"] == b"original"
+    for responses in (uploads, downloads):
+        assert [r.path for r in responses] == paths
+        assert [r.error for r in responses] == [None, expected, None]
+    assert [r.content for r in downloads] == [b"a", None, b"c"]
 
 
-async def test_aglob_returns_relative_files_and_directories() -> None:
+async def test_batch_propagates_cancellation() -> None:
     sandbox = _Sandbox()
-    sandbox.fs.entries["/workspace"] = [
-        _Entry(path="/workspace/subdir", kind=FsEntryKind.DIRECTORY),
-        _Entry(path="/workspace/file.txt", kind=FsEntryKind.FILE),
-    ]
-    sandbox.fs.entries["/workspace/subdir"] = [
-        _Entry(path="/workspace/subdir/nested.txt", kind=FsEntryKind.FILE),
-    ]
+    sandbox.fs.read_errors["/cancel"] = asyncio.CancelledError()
     backend = await _backend(sandbox)
-
-    result = await backend.aglob("*", path="/workspace")
-
-    assert result.error is None
-    assert result.matches == [
-        {"path": "file.txt", "is_dir": False},
-        {"path": "subdir", "is_dir": True},
-        {"path": "subdir/nested.txt", "is_dir": False},
-    ]
-
-
-async def test_file_operations_propagate_unknown_provider_errors() -> None:
-    sandbox = _Sandbox()
-    sandbox.fs.write_errors["/write.txt"] = FilesystemError("transport closed")
-    sandbox.fs.read_errors["/read.txt"] = FilesystemError("transport closed")
-    backend = await _backend(sandbox)
-
-    with pytest.raises(FilesystemError, match="transport closed"):
-        await backend.aupload_files([("/write.txt", b"data")])
-
-    with pytest.raises(FilesystemError, match="transport closed"):
-        await backend.adownload_files(["/read.txt"])
-
-
-async def test_unknown_errors_are_not_classified_by_message_alone() -> None:
-    sandbox = _Sandbox()
-    sandbox.fs.read_errors["/read.txt"] = RuntimeError("endpoint not found")
-    backend = await _backend(sandbox)
-
-    with pytest.raises(RuntimeError, match="endpoint not found"):
-        await backend.adownload_files(["/read.txt"])
+    with pytest.raises(asyncio.CancelledError):
+        await backend.adownload_files(["/cancel", "/next"])
 
 
 async def test_sync_file_operations_work_inside_running_event_loop() -> None:
