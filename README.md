@@ -14,7 +14,7 @@ not use the legacy `PythonSandbox` server/JSON-RPC API.
 ## Requirements
 
 - Python 3.11 or newer.
-- `deepagents>=0.7.0,<0.8.0`.
+- `deepagents>=0.7.25,<0.8.0`.
 - `microsandbox>=0.6.8,<0.7.0`.
 - A platform supported by Microsandbox: Apple Silicon macOS, glibc-based Linux
   with KVM, or Windows with Windows Hypervisor Platform.
@@ -70,6 +70,26 @@ Both synchronous and asynchronous Deep Agents backend methods are available.
 Async calls use the Microsandbox SDK directly. Sync calls use a compatibility
 bridge that is safe to call from a thread that already has a running asyncio
 event loop.
+
+### Command output and search options
+
+Configure each backend independently when wrapping a sandbox:
+
+```python
+backend = await MicrosandboxSandbox.create(
+    sandbox,
+    enable_capture_offload=True,
+    grep_exclude_dirs=(".git", "node_modules", ".venv"),
+)
+```
+
+- `enable_capture_offload` defaults to `False`. Enable it only if the image
+  includes a POSIX shell and compatible core utilities. Deep Agents can then
+  save large outputs in the sandbox and return a preview. Direct calls to
+  `execute()` and `aexecute()` still return output inline.
+- `grep_exclude_dirs` replaces the default `(".git",)` for `grep()` and
+  `agrep()`. Use `()` to search all directories. A search started inside an
+  excluded directory still searches it.
 
 ## Development
 
